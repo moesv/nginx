@@ -190,28 +190,69 @@ add_site() {
   read -rp "输入反代地址（如 http://127.0.0.1:3000）: " UPSTREAM
   [[ -n "${UPSTREAM:-}" ]] || { echo "反代地址不能为空"; return; }
 
+  echo "选择模式：1) 仅80  2) 仅443  3) 80+443"
+  read -rp "输入 [1-3]: " MODE_SEL
+  case "$MODE_SEL" in
+    1) MODE="80" ;;
+    2) MODE="443" ;;
+    3) MODE="both" ;;
+    *) echo "无效模式"; return 1 ;;
+  esac
+
+  if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
+    ensure_cert_for_domain "$DOMAIN" || return 1
+  fi
+
   backup_site_file "$DOMAIN"
 
   local CONF="/etc/nginx/sites-available/${DOMAIN}"
-  cat > "$CONF" <<EOF
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN};
+  {
+    if [[ "$MODE" == "80" || "$MODE" == "both" ]]; then
+      echo "server {"
+      echo "    listen 80;"
+      echo "    listen [::]:80;"
+      echo "    server_name ${DOMAIN};"
+      if [[ "$MODE" == "both" ]]; then
+        echo "    return 301 https://\$host\$request_uri;"
+      else
+        echo "    location / {"
+        echo "        proxy_set_header Host \$host;"
+        echo "        proxy_set_header X-Real-IP \$remote_addr;"
+        echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+        echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+        echo "        proxy_pass ${UPSTREAM};"
+        echo "    }"
+      fi
+      echo "}"
+      echo
+    fi
 
-    location / {
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_pass ${UPSTREAM};
-    }
-}
-EOF
+    if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
+      if ! check_443_reuse_mode; then
+        echo "[ERROR] 443 不可用，放弃写入 443 配置"
+        return 1
+      fi
+      echo "server {"
+      echo "    listen 443 ssl;"
+      echo "    listen [::]:443 ssl;"
+      echo "    server_name ${DOMAIN};"
+      echo "    ssl_certificate ${CERT_DIR}/${DOMAIN}.crt;"
+      echo "    ssl_certificate_key ${KEY_DIR}/${DOMAIN}.key;"
+      echo "    location / {"
+      echo "        proxy_set_header Host \$host;"
+      echo "        proxy_set_header X-Real-IP \$remote_addr;"
+      echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+      echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+      echo "        proxy_pass ${UPSTREAM};"
+      echo "    }"
+      echo "}"
+    fi
+  } > "$CONF"
 
   ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
   nginx -t && systemctl reload nginx
-  echo "✅ 站点已添加（HTTP 80 反代）: http://${DOMAIN} -> ${UPSTREAM}"
+  echo "✅ 站点已添加"
+  print_access_tips "$DOMAIN" "$MODE" "$UPSTREAM"
 }
 
 enable_https() {
