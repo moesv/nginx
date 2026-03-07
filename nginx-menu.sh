@@ -107,7 +107,7 @@ print_access_tips() {
 install_nginx() {
   echo "[1/4] 安装 Nginx..."
   apt update -y
-  apt install -y nginx curl ca-certificates ufw openssl certbot python3-certbot-nginx
+  apt install -y nginx curl ca-certificates ufw openssl certbot || apt install -y nginx curl ca-certificates ufw openssl
   systemctl enable --now nginx
 
   echo "[2/4] 放行防火墙 80/443..."
@@ -149,6 +149,37 @@ save_cert_from_paste() {
   check_cert_key_match "$crt_file" "$key_file"
 }
 
+ensure_certbot_available() {
+  if command -v certbot >/dev/null 2>&1; then
+    return 0
+  fi
+
+  echo "[INFO] 尝试通过 snap 安装 certbot..."
+  apt install -y snapd || true
+  systemctl enable --now snapd || true
+  snap install core || true
+  snap refresh core || true
+  snap install --classic certbot || true
+  ln -sf /snap/bin/certbot /usr/bin/certbot || true
+
+  command -v certbot >/dev/null 2>&1
+}
+
+issue_cert_standalone() {
+  local domain="$1"
+  ensure_certbot_available || { echo "[ERROR] certbot 不可用，请改用手动证书"; return 1; }
+
+  # standalone 需要占用 80
+  systemctl stop nginx || true
+  certbot certonly --standalone -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email
+  systemctl start nginx || true
+
+  mkdir -p "$CERT_DIR" "$KEY_DIR"
+  install -m 644 "/etc/letsencrypt/live/${domain}/fullchain.pem" "${CERT_DIR}/${domain}.crt"
+  install -m 600 "/etc/letsencrypt/live/${domain}/privkey.pem" "${KEY_DIR}/${domain}.key"
+  check_cert_key_match "${CERT_DIR}/${domain}.crt" "${KEY_DIR}/${domain}.key"
+}
+
 ensure_cert_for_domain() {
   local domain="$1"
   local crt="${CERT_DIR}/${domain}.crt"
@@ -171,7 +202,7 @@ ensure_cert_for_domain() {
     1)
       check_443_reuse_mode
       check_domain_points_here "$domain"
-      certbot --nginx -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+      issue_cert_standalone "$domain"
       ;;
     2) save_cert_from_path "$domain" ;;
     3) save_cert_from_paste "$domain" ;;
@@ -269,9 +300,9 @@ enable_https() {
     return 1
   fi
 
-  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+  issue_cert_standalone "$DOMAIN"
   nginx -t && systemctl reload nginx
-  echo "✅ HTTPS 已启用: https://${DOMAIN}"
+  echo "✅ HTTPS 已签发并可用于: https://${DOMAIN}"
 }
 
 check_cert_key_match() {
@@ -385,7 +416,7 @@ purge_nginx_all() {
   find /etc/ssl/certs -maxdepth 1 -type f -name '*.crt' -print0 2>/dev/null | xargs -0 -I{} sh -c 'test -f "{}" && grep -q "BEGIN CERTIFICATE" "{}" && rm -f "{}"' || true
   find /etc/ssl/private -maxdepth 1 -type f -name '*.key' -print0 2>/dev/null | xargs -0 rm -f || true
 
-  apt purge -y nginx nginx-common nginx-core certbot python3-certbot-nginx || true
+  apt purge -y nginx nginx-common nginx-core certbot || true
   apt autoremove -y || true
 
   echo "✅ 已删除 Nginx 及相关配置/证书文件"
