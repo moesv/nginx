@@ -369,9 +369,7 @@ delete_site() {
 }
 
 purge_nginx_all() {
-  echo "⚠️ 该操作将删除 Nginx 及其配置、站点文件、证书文件，且不可恢复。"
-  read -rp "确认继续请输入 DELETE: " confirm
-  [[ "$confirm" == "DELETE" ]] || { echo "已取消"; return; }
+  echo "⚠️ 正在删除 Nginx 及其配置、站点文件、证书文件..."
 
   systemctl stop nginx 2>/dev/null || true
   systemctl disable nginx 2>/dev/null || true
