@@ -6,7 +6,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.2.0"
+SCRIPT_VERSION="v1.3.0"
 WEBROOT="/var/www/html"
 
 port_443_owner() {
@@ -35,7 +35,7 @@ check_443_reuse_mode() {
 install_nginx() {
   echo "[1/4] 安装 Nginx..."
   apt update -y
-  apt install -y nginx curl ca-certificates ufw
+  apt install -y nginx curl ca-certificates ufw openssl
   systemctl enable --now nginx
 
   echo "[2/4] 放行防火墙 80/443..."
@@ -119,6 +119,31 @@ enable_https() {
   echo "✅ HTTPS 已启用: https://${DOMAIN}"
 }
 
+check_cert_key_match() {
+  local crt="$1" key="$2"
+
+  if ! openssl x509 -in "$crt" -noout >/dev/null 2>&1; then
+    echo "[ERROR] 证书文件格式无效: $crt"
+    return 1
+  fi
+  if ! openssl pkey -in "$key" -noout >/dev/null 2>&1; then
+    echo "[ERROR] 私钥文件格式无效: $key"
+    return 1
+  fi
+
+  local cert_pub key_pub
+  cert_pub="$(openssl x509 -in "$crt" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform pem 2>/dev/null || true)"
+  key_pub="$(openssl pkey -in "$key" -pubout -outform pem 2>/dev/null || true)"
+
+  if [[ -z "$cert_pub" || -z "$key_pub" || "$cert_pub" != "$key_pub" ]]; then
+    echo "[ERROR] 证书和私钥不匹配"
+    return 1
+  fi
+
+  echo "[OK] 证书和私钥匹配"
+  return 0
+}
+
 manual_cert_by_path() {
   read -rp "输入域名: " DOMAIN
   read -rp "输入证书文件路径(.crt/.pem): " CRT_PATH
@@ -129,6 +154,10 @@ manual_cert_by_path() {
   mkdir -p /etc/nginx/ssl
   install -m 600 "$CRT_PATH" "/etc/nginx/ssl/${DOMAIN}.crt"
   install -m 600 "$KEY_PATH" "/etc/nginx/ssl/${DOMAIN}.key"
+
+  if ! check_cert_key_match "/etc/nginx/ssl/${DOMAIN}.crt" "/etc/nginx/ssl/${DOMAIN}.key"; then
+    return 1
+  fi
 
   cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
 server {
@@ -166,6 +195,10 @@ manual_cert_by_paste() {
   echo "请粘贴私钥内容（含 BEGIN/END），结束输入 Ctrl+D："
   cat > "$KEY_FILE"
   chmod 600 "$CRT_FILE" "$KEY_FILE"
+
+  if ! check_cert_key_match "$CRT_FILE" "$KEY_FILE"; then
+    return 1
+  fi
 
   cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
 server {
