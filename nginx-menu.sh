@@ -6,8 +6,31 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.0.0"
+SCRIPT_VERSION="v1.1.0"
 WEBROOT="/var/www/html"
+
+port_443_owner() {
+  ss -lntup 2>/dev/null | awk '/:443\b/ {print $0}' || true
+}
+
+check_443_reuse_mode() {
+  local lines
+  lines="$(port_443_owner)"
+  if [[ -z "$lines" ]]; then
+    echo "[INFO] 443 当前空闲，可直接签发 HTTPS"
+    return 0
+  fi
+
+  if echo "$lines" | grep -qi nginx; then
+    echo "[INFO] 443 已由 Nginx 占用，进入复用模式（多域名共用 443）"
+    return 0
+  fi
+
+  echo "[ERROR] 443 被其他程序占用，无法由 Nginx 复用："
+  echo "$lines"
+  echo "请先释放 443，或把该程序迁移端口后再继续。"
+  return 1
+}
 
 install_nginx() {
   echo "[1/4] 安装 Nginx..."
@@ -91,6 +114,10 @@ enable_https() {
   read -rp "输入域名（已解析到本机）: " DOMAIN
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
 
+  if ! check_443_reuse_mode; then
+    return 1
+  fi
+
   apt install -y certbot python3-certbot-nginx
   certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
   nginx -t && systemctl reload nginx
@@ -102,6 +129,8 @@ show_status() {
   systemctl status nginx --no-pager || true
   echo "------ 监听端口 ------"
   ss -lntup | grep nginx || true
+  echo "------ 443 占用情况 ------"
+  if ! check_443_reuse_mode; then true; fi
   echo "------ 已启用站点 ------"
   ls -1 /etc/nginx/sites-enabled || true
 }
