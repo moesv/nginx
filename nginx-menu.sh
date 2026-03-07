@@ -6,8 +6,10 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.3.0"
+SCRIPT_VERSION="v1.4.0"
 WEBROOT="/var/www/html"
+CERT_DIR="/etc/ssl/certs"
+KEY_DIR="/etc/ssl/private"
 
 port_443_owner() {
   ss -lntup 2>/dev/null | awk '/:443\b/ {print $0}' || true
@@ -30,6 +32,29 @@ check_443_reuse_mode() {
   echo "$lines"
   echo "请先释放 443，或把该程序迁移端口后再继续。"
   return 1
+}
+
+check_domain_points_here() {
+  local domain="$1"
+  local local_ip dns_ip
+  local_ip="$(curl -4 -s ifconfig.me || true)"
+  dns_ip="$(getent ahostsv4 "$domain" 2>/dev/null | awk 'NR==1{print $1}')"
+
+  if [[ -z "$local_ip" || -z "$dns_ip" ]]; then
+    echo "[WARN] 无法完成域名解析预检查（网络或DNS异常），将继续执行。"
+    return 0
+  fi
+
+  if [[ "$local_ip" != "$dns_ip" ]]; then
+    echo "[WARN] 域名解析与本机IP不一致："
+    echo "       ${domain} -> ${dns_ip}"
+    echo "       本机公网IP -> ${local_ip}"
+    read -rp "仍继续申请证书吗？[y/N]: " ans
+    [[ "${ans:-N}" == "y" || "${ans:-N}" == "Y" ]] || return 1
+  else
+    echo "[OK] 域名解析检查通过：${domain} -> ${dns_ip}"
+  fi
+  return 0
 }
 
 install_nginx() {
@@ -112,6 +137,10 @@ enable_https() {
   if ! check_443_reuse_mode; then
     return 1
   fi
+  if ! check_domain_points_here "$DOMAIN"; then
+    echo "已取消 HTTPS 申请"
+    return 1
+  fi
 
   apt install -y certbot python3-certbot-nginx
   certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
@@ -151,11 +180,11 @@ manual_cert_by_path() {
   [[ -n "$DOMAIN" && -n "$CRT_PATH" && -n "$KEY_PATH" ]] || { echo "输入不能为空"; return; }
   [[ -f "$CRT_PATH" && -f "$KEY_PATH" ]] || { echo "证书或私钥文件不存在"; return; }
 
-  mkdir -p /etc/nginx/ssl
-  install -m 600 "$CRT_PATH" "/etc/nginx/ssl/${DOMAIN}.crt"
-  install -m 600 "$KEY_PATH" "/etc/nginx/ssl/${DOMAIN}.key"
+  mkdir -p "$CERT_DIR" "$KEY_DIR"
+  install -m 644 "$CRT_PATH" "${CERT_DIR}/${DOMAIN}.crt"
+  install -m 600 "$KEY_PATH" "${KEY_DIR}/${DOMAIN}.key"
 
-  if ! check_cert_key_match "/etc/nginx/ssl/${DOMAIN}.crt" "/etc/nginx/ssl/${DOMAIN}.key"; then
+  if ! check_cert_key_match "${CERT_DIR}/${DOMAIN}.crt" "${KEY_DIR}/${DOMAIN}.key"; then
     return 1
   fi
 
@@ -165,8 +194,8 @@ server {
     listen [::]:443 ssl;
     server_name ${DOMAIN};
 
-    ssl_certificate /etc/nginx/ssl/${DOMAIN}.crt;
-    ssl_certificate_key /etc/nginx/ssl/${DOMAIN}.key;
+    ssl_certificate ${CERT_DIR}/${DOMAIN}.crt;
+    ssl_certificate_key ${KEY_DIR}/${DOMAIN}.key;
 
     location / {
       proxy_set_header Host \$host;
@@ -186,9 +215,9 @@ manual_cert_by_paste() {
   read -rp "输入域名: " DOMAIN
   [[ -n "$DOMAIN" ]] || { echo "域名不能为空"; return; }
 
-  CRT_FILE="/etc/nginx/ssl/${DOMAIN}.crt"
-  KEY_FILE="/etc/nginx/ssl/${DOMAIN}.key"
-  mkdir -p /etc/nginx/ssl
+  CRT_FILE="${CERT_DIR}/${DOMAIN}.crt"
+  KEY_FILE="${KEY_DIR}/${DOMAIN}.key"
+  mkdir -p "$CERT_DIR" "$KEY_DIR"
 
   echo "请粘贴公钥证书内容（含 BEGIN/END），结束输入 Ctrl+D："
   cat > "$CRT_FILE"
