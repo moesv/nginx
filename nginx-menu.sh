@@ -413,24 +413,20 @@ menu() {
 3) 启用 HTTPS（certbot）
 4) 查看状态
 5) 删除站点
-6) 手动证书（文件路径）
-7) 手动证书（粘贴公钥/私钥）
-8) 一键诊断
-9) 回滚上一个站点备份
+6) 一键诊断
+7) 回滚上一个站点备份
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-9]: " n
+    read -rp "输入编号 [0-7]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_site ;;
       3) enable_https ;;
       4) show_status ;;
       5) delete_site ;;
-      6) manual_cert_by_path ;;
-      7) manual_cert_by_paste ;;
-      8) diagnose ;;
-      9) rollback_last_backup ;;
+      6) diagnose ;;
+      7) rollback_last_backup ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
