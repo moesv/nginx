@@ -57,7 +57,7 @@ EOF
 
   ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
   nginx -t && systemctl reload nginx
-  echo "✅ 静态站点已添加: http://${DOMAIN}"
+  echo "✅ 站点已添加，建议访问: https://${DOMAIN}"
 }
 
 add_proxy_site() {
@@ -84,7 +84,7 @@ EOF
 
   ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
   nginx -t && systemctl reload nginx
-  echo "✅ 反代站点已添加: http://${DOMAIN} -> ${UPSTREAM}"
+  echo "✅ 反代站点已添加，建议访问: https://${DOMAIN} -> ${UPSTREAM}"
 }
 
 enable_https() {
@@ -122,8 +122,8 @@ menu() {
 
 ============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
 1) 安装/修复 Nginx
-2) 新增静态站点（80）
-3) 新增反代站点（80）
+2) 新增静态站点（443）
+3) 新增反代站点（443）
 4) 启用 HTTPS（certbot）
 5) 查看状态
 6) 删除站点
