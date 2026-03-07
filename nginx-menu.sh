@@ -6,7 +6,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v2.0.0"
+SCRIPT_VERSION="v2.1.0"
 CERT_DIR="/etc/ssl/certs"
 KEY_DIR="/etc/ssl/private"
 BACKUP_DIR="/etc/nginx/.menu-backups"
@@ -395,16 +395,18 @@ menu() {
   while true; do
     cat <<EOF
 
-============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
-1) 安装Nginx
-2) 新增反代站点
-3) 查看状态
-4) 删除站点
-5) 删除Nginx
-0) 退出
-============================================================
+===============================
+   一点科技风格 Nginx 管理面板 ${SCRIPT_VERSION}
+===============================
+1. 安装(更新) Nginx
+2. 反向代理配置管理
+3. 站点状态查看
+4. 删除指定站点
+5. 删除Nginx（配置+站点+证书）
+0. 退出
+-------------------------------
 EOF
-    read -rp "输入编号 [0-5]: " n
+    read -rp "请输入选项 [0-5]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_site ;;
