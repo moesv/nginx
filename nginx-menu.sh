@@ -347,41 +347,6 @@ manual_cert_by_paste() {
   echo "   ${KEY_FILE}"
 }
 
-diagnose() {
-  read -rp "输入诊断域名（可空）: " DOMAIN
-  read -rp "输入上游地址（可空，如 http://127.0.0.1:3000）: " UPSTREAM
-
-  echo "------ 诊断：监听端口归属 ------"
-  echo "80:"
-  port_owner 80
-  echo "443:"
-  port_owner 443
-
-  echo "------ 诊断：Nginx 配置测试 ------"
-  nginx -t || true
-
-  if [[ -n "${DOMAIN:-}" ]]; then
-    echo "------ 诊断：域名解析 ------"
-    getent ahostsv4 "$DOMAIN" || true
-    echo "------ 诊断：HTTP/HTTPS 测试 ------"
-    curl -I --max-time 8 "http://${DOMAIN}" | sed -n '1,8p' || true
-    curl -I --max-time 8 "https://${DOMAIN}" | sed -n '1,8p' || true
-  fi
-
-  if [[ -n "${UPSTREAM:-}" ]]; then
-    echo "------ 诊断：上游健康 ------"
-    curl -I --max-time 8 "$UPSTREAM" | sed -n '1,8p' || true
-  fi
-
-  echo "------ 诊断：防火墙（iptables INPUT 80/443） ------"
-  iptables -S INPUT 2>/dev/null | grep -E -- '--dport (80|443)' || true
-
-  echo "------ 建议 ------"
-  echo "1) 若 https 超时：先看 443 被谁占用，再看防火墙。"
-  echo "2) 若 502：上游服务未启动或地址不对。"
-  echo "3) 若证书报错：确认是公网证书还是 Cloudflare Origin 证书场景。"
-}
-
 show_status() {
   echo "------ Nginx 状态 ------"
   systemctl status nginx --no-pager || true
@@ -403,6 +368,31 @@ delete_site() {
   echo "✅ 站点已删除: ${DOMAIN}"
 }
 
+purge_nginx_all() {
+  echo "⚠️ 该操作将删除 Nginx 及其配置、站点文件、证书文件，且不可恢复。"
+  read -rp "确认继续请输入 DELETE: " confirm
+  [[ "$confirm" == "DELETE" ]] || { echo "已取消"; return; }
+
+  systemctl stop nginx 2>/dev/null || true
+  systemctl disable nginx 2>/dev/null || true
+
+  # 删除 Nginx 目录与站点目录
+  rm -rf /etc/nginx
+  rm -rf /var/www/*
+
+  # 删除 Nginx/Certbot 生成的证书目录（不触碰系统 CA 根证书库）
+  rm -rf /etc/letsencrypt
+
+  # 删除本脚本写入过的证书命名（<domain>.crt/.key）
+  find /etc/ssl/certs -maxdepth 1 -type f -name '*.crt' -print0 2>/dev/null | xargs -0 -I{} sh -c 'test -f "{}" && grep -q "BEGIN CERTIFICATE" "{}" && rm -f "{}"' || true
+  find /etc/ssl/private -maxdepth 1 -type f -name '*.key' -print0 2>/dev/null | xargs -0 rm -f || true
+
+  apt purge -y nginx nginx-common nginx-core certbot python3-certbot-nginx || true
+  apt autoremove -y || true
+
+  echo "✅ 已删除 Nginx 及相关配置/证书文件"
+}
+
 menu() {
   while true; do
     cat <<EOF
@@ -412,19 +402,17 @@ menu() {
 2) 新增反代站点（可选 80 / 443 / 80+443）
 3) 查看状态
 4) 删除站点
-5) 一键诊断
-6) 回滚上一个站点备份
+5) 删除 Nginx（配置+站点+证书）
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-6]: " n
+    read -rp "输入编号 [0-5]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_site ;;
       3) show_status ;;
       4) delete_site ;;
-      5) diagnose ;;
-      6) rollback_last_backup ;;
+      5) purge_nginx_all ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
