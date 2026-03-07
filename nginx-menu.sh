@@ -62,34 +62,15 @@ EOF
   echo "✅ 安装完成"
 }
 
-add_static_site() {
+add_site() {
   read -rp "输入域名（如 blog.example.com）: " DOMAIN
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
 
-  CONF="/etc/nginx/sites-available/${DOMAIN}"
-  cat > "$CONF" <<EOF
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN};
-    root ${WEBROOT};
-    index index.html;
-    location / { try_files \$uri \$uri/ /index.html; }
-}
-EOF
-
-  ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
-  nginx -t && systemctl reload nginx
-  echo "✅ 站点已添加，建议访问: https://${DOMAIN}"
-}
-
-add_proxy_site() {
-  read -rp "输入域名（如 api.example.com）: " DOMAIN
-  read -rp "输入反代地址（如 http://127.0.0.1:3000）: " UPSTREAM
-  [[ -n "${DOMAIN:-}" && -n "${UPSTREAM:-}" ]] || { echo "域名和反代地址都不能为空"; return; }
+  read -rp "输入反代地址（可留空=静态站，如 http://127.0.0.1:3000）: " UPSTREAM
 
   CONF="/etc/nginx/sites-available/${DOMAIN}"
-  cat > "$CONF" <<EOF
+  if [[ -n "${UPSTREAM:-}" ]]; then
+    cat > "$CONF" <<EOF
 server {
     listen 80;
     listen [::]:80;
@@ -104,10 +85,24 @@ server {
     }
 }
 EOF
-
-  ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
-  nginx -t && systemctl reload nginx
-  echo "✅ 反代站点已添加，建议访问: https://${DOMAIN} -> ${UPSTREAM}"
+    ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
+    nginx -t && systemctl reload nginx
+    echo "✅ 站点已添加（反代模式）: https://${DOMAIN} -> ${UPSTREAM}"
+  else
+    cat > "$CONF" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+    root ${WEBROOT};
+    index index.html;
+    location / { try_files \$uri \$uri/ /index.html; }
+}
+EOF
+    ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
+    nginx -t && systemctl reload nginx
+    echo "✅ 站点已添加（静态模式）: https://${DOMAIN}"
+  fi
 }
 
 enable_https() {
@@ -224,26 +219,24 @@ menu() {
 
 ============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
 1) 安装/修复 Nginx
-2) 新增静态站点（443）
-3) 新增反代站点（443）
-4) 启用 HTTPS（certbot）
-5) 查看状态
-6) 删除站点
-7) 手动证书（文件路径）
-8) 手动证书（粘贴公钥/私钥）
+2) 新增站点（静态/反代合并）
+3) 启用 HTTPS（certbot）
+4) 查看状态
+5) 删除站点
+6) 手动证书（文件路径）
+7) 手动证书（粘贴公钥/私钥）
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-8]: " n
+    read -rp "输入编号 [0-7]: " n
     case "$n" in
       1) install_nginx ;;
-      2) add_static_site ;;
-      3) add_proxy_site ;;
-      4) enable_https ;;
-      5) show_status ;;
-      6) delete_site ;;
-      7) manual_cert_by_path ;;
-      8) manual_cert_by_paste ;;
+      2) add_site ;;
+      3) enable_https ;;
+      4) show_status ;;
+      5) delete_site ;;
+      6) manual_cert_by_path ;;
+      7) manual_cert_by_paste ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
