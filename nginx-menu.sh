@@ -6,8 +6,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.4.0"
-WEBROOT="/var/www/html"
+SCRIPT_VERSION="v1.5.0"
 CERT_DIR="/etc/ssl/certs"
 KEY_DIR="/etc/ssl/private"
 
@@ -67,19 +66,7 @@ install_nginx() {
   ufw allow 80/tcp || true
   ufw allow 443/tcp || true
 
-  echo "[3/4] 写默认首页..."
-  mkdir -p "$WEBROOT"
-  cat > "$WEBROOT/index.html" <<EOF
-<!doctype html>
-<html>
-<head><meta charset="utf-8"><title>Nginx OK</title></head>
-<body style="font-family:Arial;padding:40px;">
-<h1>Nginx 部署成功 ✅</h1>
-<p>Host: $(hostname)</p>
-<p>Time: $(date '+%F %T %Z')</p>
-</body>
-</html>
-EOF
+  echo "[3/4] 纯反代模式：跳过默认静态页创建..."
 
   echo "[4/4] 检查并重载..."
   nginx -t
@@ -88,14 +75,14 @@ EOF
 }
 
 add_site() {
-  read -rp "输入域名（如 blog.example.com）: " DOMAIN
+  read -rp "输入域名（如 api.example.com）: " DOMAIN
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
 
-  read -rp "输入反代地址（可留空=静态站，如 http://127.0.0.1:3000）: " UPSTREAM
+  read -rp "输入反代地址（如 http://127.0.0.1:3000）: " UPSTREAM
+  [[ -n "${UPSTREAM:-}" ]] || { echo "反代地址不能为空（纯反代模式）"; return; }
 
   CONF="/etc/nginx/sites-available/${DOMAIN}"
-  if [[ -n "${UPSTREAM:-}" ]]; then
-    cat > "$CONF" <<EOF
+  cat > "$CONF" <<EOF
 server {
     listen 80;
     listen [::]:80;
@@ -110,24 +97,9 @@ server {
     }
 }
 EOF
-    ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
-    nginx -t && systemctl reload nginx
-    echo "✅ 站点已添加（反代模式）: https://${DOMAIN} -> ${UPSTREAM}"
-  else
-    cat > "$CONF" <<EOF
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN};
-    root ${WEBROOT};
-    index index.html;
-    location / { try_files \$uri \$uri/ /index.html; }
-}
-EOF
-    ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
-    nginx -t && systemctl reload nginx
-    echo "✅ 站点已添加（静态模式）: https://${DOMAIN}"
-  fi
+  ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
+  nginx -t && systemctl reload nginx
+  echo "✅ 反代站点已添加: https://${DOMAIN} -> ${UPSTREAM}"
 }
 
 enable_https() {
@@ -281,7 +253,7 @@ menu() {
 
 ============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
 1) 安装/修复 Nginx
-2) 新增站点（静态/反代合并）
+2) 新增反代站点
 3) 启用 HTTPS（certbot）
 4) 查看状态
 5) 删除站点
