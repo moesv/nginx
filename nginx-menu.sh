@@ -286,9 +286,7 @@ server {
 EOF
 
   elif [ "$ssl_option" == "2" ]; then
-    echo "请直接粘贴证书（包含 -----BEGIN CERTIFICATE----- 和 -----END CERTIFICATE-----），结束输入请按 Ctrl+D："
     PASTED_CERT=$(cat)
-    echo "请直接粘贴私钥（包含 -----BEGIN PRIVATE KEY----- 和 -----END PRIVATE KEY-----），结束输入请按 Ctrl+D："
     PASTED_KEY=$(cat)
 
     mkdir -p /etc/nginx/ssl
@@ -408,9 +406,7 @@ EOF
 # 配置复杂反向代理（包含 gRPC 和 WebSocket 支持）
 # -------------------------------
 configure_complex_reverse_proxy() {
-  echo "==============================="
   echo "       哪吒复杂反向代理"
-  echo "==============================="
 
   read -p "请输入你的域名（例如 dashboard.example.com）： " DOMAIN
   echo "请选择证书获取/使用方式："
@@ -490,9 +486,7 @@ configure_complex_reverse_proxy() {
     read -p "请输入已有证书文件的路径 (例如 /data/letsencrypt/fullchain.pem): " CERT_PATH
     read -p "请输入已有密钥文件的路径 (例如 /data/letsencrypt/key.pem): " KEY_PATH
   elif [ "$ssl_option" == "2" ]; then
-    echo "请直接粘贴证书（包含 -----BEGIN CERTIFICATE----- 和 -----END CERTIFICATE-----），结束输入请按 Ctrl+D："
     PASTED_CERT=$(cat)
-    echo "请直接粘贴私钥（包含 -----BEGIN PRIVATE KEY----- 和 -----END PRIVATE KEY-----），结束输入请按 Ctrl+D："
     PASTED_KEY=$(cat)
     mkdir -p /data/letsencrypt
     CERT_PATH="/data/letsencrypt/${DOMAIN}.crt"
@@ -798,14 +792,12 @@ uninstall_nginx() {
 while true; do
   echo "╔═══════════════════════════════════════════════╗"
   echo "╚═══════════════════════════════════════════════╝"
-  echo "=================================="
   echo "1. 安装 Nginx"
   echo "2. 配置反向代理"
   echo "3. 管理反向代理"
   echo "4. 卸载 Nginx"
   echo "5. 哪吒复杂反向代理"
   echo "0. 退出"
-  echo "=================================="
   read -p "请选择一个选项 [0-5]: " choice
 
   case $choice in
