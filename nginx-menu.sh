@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $EUID -ne 0 ]]; then
+  echo "请用 root 运行"
+  exit 1
+fi
+
+SCRIPT_VERSION="v1.0.0"
+WEBROOT="/var/www/html"
+
+install_nginx() {
+  echo "[1/4] 安装 Nginx..."
+  apt update -y
+  apt install -y nginx curl ca-certificates ufw
+  systemctl enable --now nginx
+
+  echo "[2/4] 放行防火墙 80/443..."
+  ufw allow 80/tcp || true
+  ufw allow 443/tcp || true
+
+  echo "[3/4] 写默认首页..."
+  mkdir -p "$WEBROOT"
+  cat > "$WEBROOT/index.html" <<EOF
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Nginx OK</title></head>
+<body style="font-family:Arial;padding:40px;">
+<h1>Nginx 部署成功 ✅</h1>
+<p>Host: $(hostname)</p>
+<p>Time: $(date '+%F %T %Z')</p>
+</body>
+</html>
+EOF
+
+  echo "[4/4] 检查并重载..."
+  nginx -t
+  systemctl reload nginx
+  echo "✅ 安装完成"
+}
+
+add_static_site() {
+  read -rp "输入域名（如 blog.example.com）: " DOMAIN
+  [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
+
+  CONF="/etc/nginx/sites-available/${DOMAIN}"
+  cat > "$CONF" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+    root ${WEBROOT};
+    index index.html;
+    location / { try_files \$uri \$uri/ /index.html; }
+}
+EOF
+
+  ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
+  nginx -t && systemctl reload nginx
+  echo "✅ 静态站点已添加: http://${DOMAIN}"
+}
+
+add_proxy_site() {
+  read -rp "输入域名（如 api.example.com）: " DOMAIN
+  read -rp "输入反代地址（如 http://127.0.0.1:3000）: " UPSTREAM
+  [[ -n "${DOMAIN:-}" && -n "${UPSTREAM:-}" ]] || { echo "域名和反代地址都不能为空"; return; }
+
+  CONF="/etc/nginx/sites-available/${DOMAIN}"
+  cat > "$CONF" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+
+    location / {
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass ${UPSTREAM};
+    }
+}
+EOF
+
+  ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
+  nginx -t && systemctl reload nginx
+  echo "✅ 反代站点已添加: http://${DOMAIN} -> ${UPSTREAM}"
+}
+
+enable_https() {
+  read -rp "输入域名（已解析到本机）: " DOMAIN
+  [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
+
+  apt install -y certbot python3-certbot-nginx
+  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+  nginx -t && systemctl reload nginx
+  echo "✅ HTTPS 已启用: https://${DOMAIN}"
+}
+
+show_status() {
+  echo "------ Nginx 状态 ------"
+  systemctl status nginx --no-pager || true
+  echo "------ 监听端口 ------"
+  ss -lntup | grep nginx || true
+  echo "------ 已启用站点 ------"
+  ls -1 /etc/nginx/sites-enabled || true
+}
+
+delete_site() {
+  read -rp "输入要删除的域名（如 blog.example.com）: " DOMAIN
+  [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
+
+  rm -f "/etc/nginx/sites-enabled/${DOMAIN}"
+  rm -f "/etc/nginx/sites-available/${DOMAIN}"
+  nginx -t && systemctl reload nginx
+  echo "✅ 站点已删除: ${DOMAIN}"
+}
+
+menu() {
+  while true; do
+    cat <<EOF
+
+============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
+1) 安装/修复 Nginx
+2) 新增静态站点（80）
+3) 新增反代站点（80）
+4) 启用 HTTPS（certbot）
+5) 查看状态
+6) 删除站点
+0) 退出
+============================================================
+EOF
+    read -rp "输入编号 [0-6]: " n
+    case "$n" in
+      1) install_nginx ;;
+      2) add_static_site ;;
+      3) add_proxy_site ;;
+      4) enable_https ;;
+      5) show_status ;;
+      6) delete_site ;;
+      0) echo "已退出"; exit 0 ;;
+      *) echo "无效选项" ;;
+    esac
+  done
+}
+
+menu
