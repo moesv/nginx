@@ -6,7 +6,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v2.1.0"
+SCRIPT_VERSION="v2.1.1"
 CERT_DIR="/etc/ssl/certs"
 KEY_DIR="/etc/ssl/private"
 BACKUP_DIR="/etc/nginx/.menu-backups"
@@ -230,15 +230,21 @@ add_site() {
     *) echo "无效模式"; return 1 ;;
   esac
 
+  echo "[INFO] 当前模式: $MODE"
+
   if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
-    ensure_cert_for_domain "$DOMAIN" || return 1
+    echo "[INFO] 进入 443 证书流程..."
+    ensure_cert_for_domain "$DOMAIN" || { echo "[ERROR] 证书流程失败，未写入 443 配置"; return 1; }
   fi
 
   backup_site_file "$DOMAIN"
 
   local CONF="/etc/nginx/sites-available/${DOMAIN}"
-  {
-    if [[ "$MODE" == "80" || "$MODE" == "both" ]]; then
+  local TMP_CONF
+  TMP_CONF="$(mktemp)"
+
+  if [[ "$MODE" == "80" || "$MODE" == "both" ]]; then
+    {
       echo "server {"
       echo "    listen 80;"
       echo "    listen [::]:80;"
@@ -256,13 +262,13 @@ add_site() {
       fi
       echo "}"
       echo
-    fi
+    } >> "$TMP_CONF"
+  fi
 
-    if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
-      if ! check_443_reuse_mode; then
-        echo "[ERROR] 443 不可用，放弃写入 443 配置"
-        return 1
-      fi
+  if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
+    check_443_reuse_mode || { echo "[ERROR] 443 不可用，未写入 443 配置"; rm -f "$TMP_CONF"; return 1; }
+
+    {
       echo "server {"
       echo "    listen 443 ssl;"
       echo "    listen [::]:443 ssl;"
@@ -277,8 +283,11 @@ add_site() {
       echo "        proxy_pass ${UPSTREAM};"
       echo "    }"
       echo "}"
-    fi
-  } > "$CONF"
+    } >> "$TMP_CONF"
+  fi
+
+  install -m 644 "$TMP_CONF" "$CONF"
+  rm -f "$TMP_CONF"
 
   ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
   nginx -t && systemctl reload nginx
