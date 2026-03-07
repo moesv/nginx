@@ -796,9 +796,8 @@ while true; do
   echo "2. 配置反向代理"
   echo "3. 管理反向代理"
   echo "4. 卸载 Nginx"
-  echo "5. 哪吒复杂反向代理"
   echo "0. 退出"
-  read -p "请选择一个选项 [0-5]: " choice
+  read -p "请选择一个选项 [0-4]: " choice
 
   case $choice in
     1)
@@ -812,9 +811,6 @@ while true; do
       ;;
     4)
       uninstall_nginx
-      ;;
-    5)
-      configure_complex_reverse_proxy
       ;;
     0)
       echo "退出脚本。"
