@@ -121,6 +121,68 @@ install_nginx() {
   echo "✅ 安装完成"
 }
 
+save_cert_from_path() {
+  local domain="$1"
+  read -rp "输入证书文件路径(.crt/.pem): " CRT_PATH
+  read -rp "输入私钥文件路径(.key): " KEY_PATH
+  [[ -n "$CRT_PATH" && -n "$KEY_PATH" ]] || { echo "输入不能为空"; return 1; }
+  [[ -f "$CRT_PATH" && -f "$KEY_PATH" ]] || { echo "证书或私钥文件不存在"; return 1; }
+
+  mkdir -p "$CERT_DIR" "$KEY_DIR"
+  install -m 644 "$CRT_PATH" "${CERT_DIR}/${domain}.crt"
+  install -m 600 "$KEY_PATH" "${KEY_DIR}/${domain}.key"
+  check_cert_key_match "${CERT_DIR}/${domain}.crt" "${KEY_DIR}/${domain}.key"
+}
+
+save_cert_from_paste() {
+  local domain="$1"
+  local crt_file="${CERT_DIR}/${domain}.crt"
+  local key_file="${KEY_DIR}/${domain}.key"
+  mkdir -p "$CERT_DIR" "$KEY_DIR"
+
+  echo "请粘贴公钥证书内容（含 BEGIN/END），结束输入 Ctrl+D："
+  cat > "$crt_file"
+  echo "请粘贴私钥内容（含 BEGIN/END），结束输入 Ctrl+D："
+  cat > "$key_file"
+  chmod 644 "$crt_file"
+  chmod 600 "$key_file"
+  check_cert_key_match "$crt_file" "$key_file"
+}
+
+ensure_cert_for_domain() {
+  local domain="$1"
+  local crt="${CERT_DIR}/${domain}.crt"
+  local key="${KEY_DIR}/${domain}.key"
+
+  print_cert_mode_tip
+
+  if [[ -f "$crt" && -f "$key" ]]; then
+    echo "检测到已有证书: $crt"
+    read -rp "使用现有证书吗？[Y/n]: " use_old
+    if [[ "${use_old:-Y}" != "n" && "${use_old:-Y}" != "N" ]]; then
+      check_cert_key_match "$crt" "$key"
+      return 0
+    fi
+  fi
+
+  echo "选择证书来源：1) certbot自动签发  2) 手动文件路径  3) 手动粘贴"
+  read -rp "输入 [1-3]: " cert_mode
+  case "$cert_mode" in
+    1)
+      check_443_reuse_mode
+      check_domain_points_here "$domain"
+      certbot --nginx -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+      ;;
+    2) save_cert_from_path "$domain" ;;
+    3) save_cert_from_paste "$domain" ;;
+    *) echo "无效证书选项"; return 1 ;;
+  esac
+
+  # certbot后再确认文件存在
+  [[ -f "$crt" && -f "$key" ]] || { echo "证书文件未就绪: $crt / $key"; return 1; }
+  check_cert_key_match "$crt" "$key"
+}
+
 add_site() {
   read -rp "输入域名（如 api.example.com）: " DOMAIN
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
@@ -136,6 +198,10 @@ add_site() {
     3) MODE="both" ;;
     *) echo "无效模式"; return 1 ;;
   esac
+
+  if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
+    ensure_cert_for_domain "$DOMAIN" || return 1
+  fi
 
   backup_site_file "$DOMAIN"
 
