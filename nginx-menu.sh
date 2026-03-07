@@ -6,17 +6,21 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.5.0"
+SCRIPT_VERSION="v2.0.0"
 CERT_DIR="/etc/ssl/certs"
 KEY_DIR="/etc/ssl/private"
+BACKUP_DIR="/etc/nginx/.menu-backups"
 
-port_443_owner() {
-  ss -lntup 2>/dev/null | awk '/:443\b/ {print $0}' || true
+mkdir -p "$BACKUP_DIR"
+
+port_owner() {
+  local p="$1"
+  ss -lntup 2>/dev/null | awk -v port=":${p}" '$0 ~ port {print $0}' || true
 }
 
 check_443_reuse_mode() {
   local lines
-  lines="$(port_443_owner)"
+  lines="$(port_owner 443)"
   if [[ -z "$lines" ]]; then
     echo "[INFO] 443 当前空闲，可直接签发 HTTPS"
     return 0
@@ -29,7 +33,6 @@ check_443_reuse_mode() {
 
   echo "[ERROR] 443 被其他程序占用，无法由 Nginx 复用："
   echo "$lines"
-  echo "请先释放 443，或把该程序迁移端口后再继续。"
   return 1
 }
 
@@ -48,7 +51,7 @@ check_domain_points_here() {
     echo "[WARN] 域名解析与本机IP不一致："
     echo "       ${domain} -> ${dns_ip}"
     echo "       本机公网IP -> ${local_ip}"
-    read -rp "仍继续申请证书吗？[y/N]: " ans
+    read -rp "仍继续吗？[y/N]: " ans
     [[ "${ans:-N}" == "y" || "${ans:-N}" == "Y" ]] || return 1
   else
     echo "[OK] 域名解析检查通过：${domain} -> ${dns_ip}"
@@ -56,18 +59,62 @@ check_domain_points_here() {
   return 0
 }
 
+backup_site_file() {
+  local domain="$1"
+  local src="/etc/nginx/sites-available/${domain}"
+  if [[ -f "$src" ]]; then
+    cp -a "$src" "$BACKUP_DIR/${domain}.$(date +%Y%m%d-%H%M%S).bak"
+  fi
+}
+
+rollback_last_backup() {
+  read -rp "输入要回滚的域名: " DOMAIN
+  [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
+  local last
+  last="$(ls -1t "$BACKUP_DIR/${DOMAIN}".*.bak 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$last" ]]; then
+    echo "未找到该域名的备份"
+    return 1
+  fi
+
+  cp -a "$last" "/etc/nginx/sites-available/${DOMAIN}"
+  ln -sfn "/etc/nginx/sites-available/${DOMAIN}" "/etc/nginx/sites-enabled/${DOMAIN}"
+  nginx -t && systemctl reload nginx
+  echo "✅ 已回滚到: $last"
+}
+
+print_cert_mode_tip() {
+  cat <<'EOF'
+[证书模式提示]
+- Cloudflare Origin 证书：仅适合 Cloudflare 回源链路（橙云代理场景）。
+- 公网受信证书（Let's Encrypt 等）：适合浏览器直连访问。
+- 如果你会直连源站，请优先用公网受信证书。
+EOF
+}
+
+print_access_tips() {
+  local domain="$1" mode="$2" upstream="$3"
+  echo "------ 访问建议 ------"
+  case "$mode" in
+    80) echo "建议访问: http://${domain}" ;;
+    443) echo "建议访问: https://${domain}" ;;
+    both) echo "建议访问: https://${domain}（80会跳转）" ;;
+  esac
+  echo "反代目标: ${upstream}"
+  echo "如访问异常，优先排查：DNS -> 端口占用 -> 防火墙 -> upstream服务"
+}
+
 install_nginx() {
   echo "[1/4] 安装 Nginx..."
   apt update -y
-  apt install -y nginx curl ca-certificates ufw openssl
+  apt install -y nginx curl ca-certificates ufw openssl certbot python3-certbot-nginx
   systemctl enable --now nginx
 
   echo "[2/4] 放行防火墙 80/443..."
   ufw allow 80/tcp || true
   ufw allow 443/tcp || true
 
-  echo "[3/4] 纯反代模式：跳过默认静态页创建..."
-
+  echo "[3/4] 纯反代模式：不创建默认静态页"
   echo "[4/4] 检查并重载..."
   nginx -t
   systemctl reload nginx
@@ -79,32 +126,74 @@ add_site() {
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
 
   read -rp "输入反代地址（如 http://127.0.0.1:3000）: " UPSTREAM
-  [[ -n "${UPSTREAM:-}" ]] || { echo "反代地址不能为空（纯反代模式）"; return; }
+  [[ -n "${UPSTREAM:-}" ]] || { echo "反代地址不能为空"; return; }
 
-  CONF="/etc/nginx/sites-available/${DOMAIN}"
-  cat > "$CONF" <<EOF
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN};
+  echo "选择暴露模式：1) 仅80  2) 仅443  3) 80+443"
+  read -rp "输入 [1-3]: " MODE_SEL
+  case "$MODE_SEL" in
+    1) MODE="80" ;;
+    2) MODE="443" ;;
+    3) MODE="both" ;;
+    *) echo "无效模式"; return 1 ;;
+  esac
 
-    location / {
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_pass ${UPSTREAM};
-    }
-}
-EOF
+  backup_site_file "$DOMAIN"
+
+  local CONF="/etc/nginx/sites-available/${DOMAIN}"
+  {
+    if [[ "$MODE" == "80" || "$MODE" == "both" ]]; then
+      echo "server {"
+      echo "    listen 80;"
+      echo "    listen [::]:80;"
+      echo "    server_name ${DOMAIN};"
+      if [[ "$MODE" == "both" ]]; then
+        echo "    return 301 https://\$host\$request_uri;"
+      else
+        echo "    location / {"
+        echo "        proxy_set_header Host \$host;"
+        echo "        proxy_set_header X-Real-IP \$remote_addr;"
+        echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+        echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+        echo "        proxy_pass ${UPSTREAM};"
+        echo "    }"
+      fi
+      echo "}"
+      echo
+    fi
+
+    if [[ "$MODE" == "443" || "$MODE" == "both" ]]; then
+      if ! check_443_reuse_mode; then
+        echo "[ERROR] 443 不可用，放弃写入 443 配置"
+        return 1
+      fi
+      echo "server {"
+      echo "    listen 443 ssl;"
+      echo "    listen [::]:443 ssl;"
+      echo "    server_name ${DOMAIN};"
+      echo "    ssl_certificate ${CERT_DIR}/${DOMAIN}.crt;"
+      echo "    ssl_certificate_key ${KEY_DIR}/${DOMAIN}.key;"
+      echo "    location / {"
+      echo "        proxy_set_header Host \$host;"
+      echo "        proxy_set_header X-Real-IP \$remote_addr;"
+      echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+      echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+      echo "        proxy_pass ${UPSTREAM};"
+      echo "    }"
+      echo "}"
+    fi
+  } > "$CONF"
+
   ln -sfn "$CONF" "/etc/nginx/sites-enabled/${DOMAIN}"
   nginx -t && systemctl reload nginx
-  echo "✅ 反代站点已添加: https://${DOMAIN} -> ${UPSTREAM}"
+  echo "✅ 站点已添加"
+  print_access_tips "$DOMAIN" "$MODE" "$UPSTREAM"
 }
 
 enable_https() {
   read -rp "输入域名（已解析到本机）: " DOMAIN
   [[ -n "${DOMAIN:-}" ]] || { echo "域名不能为空"; return; }
+
+  print_cert_mode_tip
 
   if ! check_443_reuse_mode; then
     return 1
@@ -114,7 +203,6 @@ enable_https() {
     return 1
   fi
 
-  apt install -y certbot python3-certbot-nginx
   certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
   nginx -t && systemctl reload nginx
   echo "✅ HTTPS 已启用: https://${DOMAIN}"
@@ -146,6 +234,8 @@ check_cert_key_match() {
 }
 
 manual_cert_by_path() {
+  print_cert_mode_tip
+
   read -rp "输入域名: " DOMAIN
   read -rp "输入证书文件路径(.crt/.pem): " CRT_PATH
   read -rp "输入私钥文件路径(.key): " KEY_PATH
@@ -160,30 +250,14 @@ manual_cert_by_path() {
     return 1
   fi
 
-  cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name ${DOMAIN};
-
-    ssl_certificate ${CERT_DIR}/${DOMAIN}.crt;
-    ssl_certificate_key ${KEY_DIR}/${DOMAIN}.key;
-
-    location / {
-      proxy_set_header Host \$host;
-      proxy_set_header X-Real-IP \$remote_addr;
-      proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto \$scheme;
-      proxy_pass http://127.0.0.1:3000;
-    }
-}
-EOF
-  ln -sfn "/etc/nginx/sites-available/${DOMAIN}-ssl" "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
-  nginx -t && systemctl reload nginx
-  echo "✅ 手动证书已应用: https://${DOMAIN}"
+  echo "✅ 证书已保存到默认路径："
+  echo "   ${CERT_DIR}/${DOMAIN}.crt"
+  echo "   ${KEY_DIR}/${DOMAIN}.key"
 }
 
 manual_cert_by_paste() {
+  print_cert_mode_tip
+
   read -rp "输入域名: " DOMAIN
   [[ -n "$DOMAIN" ]] || { echo "域名不能为空"; return; }
 
@@ -195,33 +269,51 @@ manual_cert_by_paste() {
   cat > "$CRT_FILE"
   echo "请粘贴私钥内容（含 BEGIN/END），结束输入 Ctrl+D："
   cat > "$KEY_FILE"
-  chmod 600 "$CRT_FILE" "$KEY_FILE"
+  chmod 644 "$CRT_FILE"
+  chmod 600 "$KEY_FILE"
 
   if ! check_cert_key_match "$CRT_FILE" "$KEY_FILE"; then
     return 1
   fi
 
-  cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name ${DOMAIN};
-
-    ssl_certificate ${CRT_FILE};
-    ssl_certificate_key ${KEY_FILE};
-
-    location / {
-      proxy_set_header Host \$host;
-      proxy_set_header X-Real-IP \$remote_addr;
-      proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto \$scheme;
-      proxy_pass http://127.0.0.1:3000;
-    }
+  echo "✅ 证书已保存到默认路径："
+  echo "   ${CRT_FILE}"
+  echo "   ${KEY_FILE}"
 }
-EOF
-  ln -sfn "/etc/nginx/sites-available/${DOMAIN}-ssl" "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
-  nginx -t && systemctl reload nginx
-  echo "✅ 粘贴证书已应用: https://${DOMAIN}"
+
+diagnose() {
+  read -rp "输入诊断域名（可空）: " DOMAIN
+  read -rp "输入上游地址（可空，如 http://127.0.0.1:3000）: " UPSTREAM
+
+  echo "------ 诊断：监听端口归属 ------"
+  echo "80:"
+  port_owner 80
+  echo "443:"
+  port_owner 443
+
+  echo "------ 诊断：Nginx 配置测试 ------"
+  nginx -t || true
+
+  if [[ -n "${DOMAIN:-}" ]]; then
+    echo "------ 诊断：域名解析 ------"
+    getent ahostsv4 "$DOMAIN" || true
+    echo "------ 诊断：HTTP/HTTPS 测试 ------"
+    curl -I --max-time 8 "http://${DOMAIN}" | sed -n '1,8p' || true
+    curl -I --max-time 8 "https://${DOMAIN}" | sed -n '1,8p' || true
+  fi
+
+  if [[ -n "${UPSTREAM:-}" ]]; then
+    echo "------ 诊断：上游健康 ------"
+    curl -I --max-time 8 "$UPSTREAM" | sed -n '1,8p' || true
+  fi
+
+  echo "------ 诊断：防火墙（iptables INPUT 80/443） ------"
+  iptables -S INPUT 2>/dev/null | grep -E -- '--dport (80|443)' || true
+
+  echo "------ 建议 ------"
+  echo "1) 若 https 超时：先看 443 被谁占用，再看防火墙。"
+  echo "2) 若 502：上游服务未启动或地址不对。"
+  echo "3) 若证书报错：确认是公网证书还是 Cloudflare Origin 证书场景。"
 }
 
 show_status() {
@@ -241,8 +333,6 @@ delete_site() {
 
   rm -f "/etc/nginx/sites-enabled/${DOMAIN}"
   rm -f "/etc/nginx/sites-available/${DOMAIN}"
-  rm -f "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
-  rm -f "/etc/nginx/sites-available/${DOMAIN}-ssl"
   nginx -t && systemctl reload nginx
   echo "✅ 站点已删除: ${DOMAIN}"
 }
@@ -253,16 +343,18 @@ menu() {
 
 ============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
 1) 安装/修复 Nginx
-2) 新增反代站点
+2) 新增反代站点（可选 80 / 443 / 80+443）
 3) 启用 HTTPS（certbot）
 4) 查看状态
 5) 删除站点
 6) 手动证书（文件路径）
 7) 手动证书（粘贴公钥/私钥）
+8) 一键诊断
+9) 回滚上一个站点备份
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-7]: " n
+    read -rp "输入编号 [0-9]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_site ;;
@@ -271,6 +363,8 @@ EOF
       5) delete_site ;;
       6) manual_cert_by_path ;;
       7) manual_cert_by_paste ;;
+      8) diagnose ;;
+      9) rollback_last_backup ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
