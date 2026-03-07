@@ -6,7 +6,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-SCRIPT_VERSION="v1.1.0"
+SCRIPT_VERSION="v1.2.0"
 WEBROOT="/var/www/html"
 
 port_443_owner() {
@@ -124,6 +124,77 @@ enable_https() {
   echo "✅ HTTPS 已启用: https://${DOMAIN}"
 }
 
+manual_cert_by_path() {
+  read -rp "输入域名: " DOMAIN
+  read -rp "输入证书文件路径(.crt/.pem): " CRT_PATH
+  read -rp "输入私钥文件路径(.key): " KEY_PATH
+  [[ -n "$DOMAIN" && -n "$CRT_PATH" && -n "$KEY_PATH" ]] || { echo "输入不能为空"; return; }
+  [[ -f "$CRT_PATH" && -f "$KEY_PATH" ]] || { echo "证书或私钥文件不存在"; return; }
+
+  mkdir -p /etc/nginx/ssl
+  install -m 600 "$CRT_PATH" "/etc/nginx/ssl/${DOMAIN}.crt"
+  install -m 600 "$KEY_PATH" "/etc/nginx/ssl/${DOMAIN}.key"
+
+  cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name ${DOMAIN};
+
+    ssl_certificate /etc/nginx/ssl/${DOMAIN}.crt;
+    ssl_certificate_key /etc/nginx/ssl/${DOMAIN}.key;
+
+    location / {
+      proxy_set_header Host \$host;
+      proxy_set_header X-Real-IP \$remote_addr;
+      proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto \$scheme;
+      proxy_pass http://127.0.0.1:3000;
+    }
+}
+EOF
+  ln -sfn "/etc/nginx/sites-available/${DOMAIN}-ssl" "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
+  nginx -t && systemctl reload nginx
+  echo "✅ 手动证书已应用: https://${DOMAIN}"
+}
+
+manual_cert_by_paste() {
+  read -rp "输入域名: " DOMAIN
+  [[ -n "$DOMAIN" ]] || { echo "域名不能为空"; return; }
+
+  CRT_FILE="/etc/nginx/ssl/${DOMAIN}.crt"
+  KEY_FILE="/etc/nginx/ssl/${DOMAIN}.key"
+  mkdir -p /etc/nginx/ssl
+
+  echo "请粘贴公钥证书内容（含 BEGIN/END），结束输入 Ctrl+D："
+  cat > "$CRT_FILE"
+  echo "请粘贴私钥内容（含 BEGIN/END），结束输入 Ctrl+D："
+  cat > "$KEY_FILE"
+  chmod 600 "$CRT_FILE" "$KEY_FILE"
+
+  cat > "/etc/nginx/sites-available/${DOMAIN}-ssl" <<EOF
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name ${DOMAIN};
+
+    ssl_certificate ${CRT_FILE};
+    ssl_certificate_key ${KEY_FILE};
+
+    location / {
+      proxy_set_header Host \$host;
+      proxy_set_header X-Real-IP \$remote_addr;
+      proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto \$scheme;
+      proxy_pass http://127.0.0.1:3000;
+    }
+}
+EOF
+  ln -sfn "/etc/nginx/sites-available/${DOMAIN}-ssl" "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
+  nginx -t && systemctl reload nginx
+  echo "✅ 粘贴证书已应用: https://${DOMAIN}"
+}
+
 show_status() {
   echo "------ Nginx 状态 ------"
   systemctl status nginx --no-pager || true
@@ -141,6 +212,8 @@ delete_site() {
 
   rm -f "/etc/nginx/sites-enabled/${DOMAIN}"
   rm -f "/etc/nginx/sites-available/${DOMAIN}"
+  rm -f "/etc/nginx/sites-enabled/${DOMAIN}-ssl"
+  rm -f "/etc/nginx/sites-available/${DOMAIN}-ssl"
   nginx -t && systemctl reload nginx
   echo "✅ 站点已删除: ${DOMAIN}"
 }
@@ -156,10 +229,12 @@ menu() {
 4) 启用 HTTPS（certbot）
 5) 查看状态
 6) 删除站点
+7) 手动证书（文件路径）
+8) 手动证书（粘贴公钥/私钥）
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-6]: " n
+    read -rp "输入编号 [0-8]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_static_site ;;
@@ -167,6 +242,8 @@ EOF
       4) enable_https ;;
       5) show_status ;;
       6) delete_site ;;
+      7) manual_cert_by_path ;;
+      8) manual_cert_by_paste ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
