@@ -410,23 +410,21 @@ menu() {
 ============= Nginx 管理菜单 ${SCRIPT_VERSION} =============
 1) 安装/修复 Nginx
 2) 新增反代站点（可选 80 / 443 / 80+443）
-3) 启用 HTTPS（certbot）
-4) 查看状态
-5) 删除站点
-6) 一键诊断
-7) 回滚上一个站点备份
+3) 查看状态
+4) 删除站点
+5) 一键诊断
+6) 回滚上一个站点备份
 0) 退出
 ============================================================
 EOF
-    read -rp "输入编号 [0-7]: " n
+    read -rp "输入编号 [0-6]: " n
     case "$n" in
       1) install_nginx ;;
       2) add_site ;;
-      3) enable_https ;;
-      4) show_status ;;
-      5) delete_site ;;
-      6) diagnose ;;
-      7) rollback_last_backup ;;
+      3) show_status ;;
+      4) delete_site ;;
+      5) diagnose ;;
+      6) rollback_last_backup ;;
       0) echo "已退出"; exit 0 ;;
       *) echo "无效选项" ;;
     esac
