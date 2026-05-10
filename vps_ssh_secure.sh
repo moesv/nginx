@@ -78,51 +78,93 @@ ok "目标用户：$TARGET_USER（主目录：$TARGET_HOME）"
 # 公钥来源
 # -------------------------------
 echo
-info "请选择公钥来源："
-echo "  1) 粘贴已有公钥（推荐，您应已在本地生成密钥对）"
-echo "  2) 在服务器上生成新的密钥对（私钥需立即下载并妥善保存）"
+info "请选择公钥来源（支持添加多个）："
+echo "  1) 粘贴已有公钥（推荐，可逐个添加多个）"
+echo "  2) 在服务器上生成新的密钥对（私钥需立即下载，可继续添加更多已有公钥）"
 read -rp "选项 [1-2，默认 1]: " KEY_CHOICE
 KEY_CHOICE="${KEY_CHOICE:-1}"
 
-PUBKEY=""
+PUBKEYS=()
+KEY_FPS=()
 GENERATED_PRIVKEY=""
+
+validate_pubkey() {
+  local key="$1" tmp_pub
+  echo "$key" | grep -Eq '^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256))@?[a-z0-9.-]* ' || return 1
+  tmp_pub="$(mktemp)"
+  echo "$key" > "$tmp_pub"
+  if ! ssh-keygen -l -f "$tmp_pub" >/dev/null 2>&1; then
+    rm -f "$tmp_pub"
+    return 1
+  fi
+  rm -f "$tmp_pub"
+  return 0
+}
+
+fingerprint_of() {
+  local tmp_pub
+  tmp_pub="$(mktemp)"
+  echo "$1" > "$tmp_pub"
+  ssh-keygen -l -f "$tmp_pub" 2>/dev/null
+  rm -f "$tmp_pub"
+}
+
+add_key_to_list() {
+  local key="$1"
+  key="$(echo "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  [ -z "$key" ] && { warn "空输入，跳过"; return 1; }
+  if ! validate_pubkey "$key"; then
+    warn "公钥格式不合法，已跳过"
+    return 1
+  fi
+  for existing in "${PUBKEYS[@]:-}"; do
+    if [ "$existing" = "$key" ]; then
+      warn "该公钥本次已添加，跳过重复"
+      return 1
+    fi
+  done
+  local fp
+  fp="$(fingerprint_of "$key")"
+  PUBKEYS+=("$key")
+  KEY_FPS+=("$fp")
+  ok "已收集：$fp"
+  return 0
+}
 
 if [ "$KEY_CHOICE" = "2" ]; then
   TMP_KEY="$(mktemp -d)"
   chmod 700 "$TMP_KEY"
   info "正在生成 ed25519 密钥对..."
   ssh-keygen -t ed25519 -N "" -f "$TMP_KEY/id_ed25519" -C "${TARGET_USER}@$(hostname)-${TS}" >/dev/null
-  PUBKEY="$(cat "$TMP_KEY/id_ed25519.pub")"
+  GEN_PUB="$(cat "$TMP_KEY/id_ed25519.pub")"
   GENERATED_PRIVKEY="$TMP_KEY/id_ed25519"
-  ok "密钥已生成"
-else
-  echo
-  info "请粘贴公钥内容（单行，以 ssh-rsa / ssh-ed25519 / ecdsa- 等开头），回车结束："
-  read -r PUBKEY
+  add_key_to_list "$GEN_PUB"
+  ok "服务器端密钥已生成"
 fi
 
-# 公钥格式校验
-PUBKEY="$(echo "$PUBKEY" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-if [ -z "$PUBKEY" ]; then
-  err "公钥为空，已中止"
-  exit 1
-fi
-if ! echo "$PUBKEY" | grep -Eq '^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256))@?[a-z0-9.-]* '; then
-  err "公钥格式不合法，已中止"
-  exit 1
-fi
+echo
+info "现在可粘贴一个或多个已有公钥，逐个添加。直接回车跳过即可结束。"
+while :; do
+  if [ "${#PUBKEYS[@]}" -eq 0 ]; then
+    info "请粘贴第 1 个公钥（单行，以 ssh-rsa / ssh-ed25519 / ecdsa- 等开头）："
+  else
+    info "请粘贴下一个公钥（直接回车结束，已收集 ${#PUBKEYS[@]} 个）："
+  fi
+  read -r LINE
+  LINE_TRIM="$(echo "$LINE" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ -z "$LINE_TRIM" ]; then
+    [ "${#PUBKEYS[@]}" -gt 0 ] && break
+    warn "尚未添加任何公钥，请至少输入一个"
+    continue
+  fi
+  add_key_to_list "$LINE_TRIM" || true
+done
 
-# 用 ssh-keygen 二次校验
-TMP_PUB="$(mktemp)"
-echo "$PUBKEY" > "$TMP_PUB"
-if ! ssh-keygen -l -f "$TMP_PUB" >/dev/null 2>&1; then
-  rm -f "$TMP_PUB"
-  err "ssh-keygen 校验公钥失败，已中止"
+if [ "${#PUBKEYS[@]}" -eq 0 ]; then
+  err "未收集到任何公钥，已中止"
   exit 1
 fi
-KEY_FP="$(ssh-keygen -l -f "$TMP_PUB" 2>/dev/null)"
-rm -f "$TMP_PUB"
-ok "公钥校验通过：$KEY_FP"
+ok "共收集 ${#PUBKEYS[@]} 个公钥"
 
 # -------------------------------
 # 端口选择
@@ -185,21 +227,28 @@ touch "$AUTH_KEYS"
 chown "$TARGET_USER":"$(id -gn "$TARGET_USER")" "$AUTH_KEYS"
 chmod 600 "$AUTH_KEYS"
 
-if grep -qxF "$PUBKEY" "$AUTH_KEYS"; then
-  ok "公钥已存在，无需重复写入"
-else
-  echo "$PUBKEY" >> "$AUTH_KEYS"
-  ok "公钥已写入 $AUTH_KEYS"
-fi
+written_count=0
+skipped_count=0
+for key in "${PUBKEYS[@]}"; do
+  if grep -qxF "$key" "$AUTH_KEYS"; then
+    skipped_count=$((skipped_count + 1))
+  else
+    echo "$key" >> "$AUTH_KEYS"
+    written_count=$((written_count + 1))
+  fi
+done
+ok "公钥写入完成：新增 ${written_count} 个，跳过已存在 ${skipped_count} 个"
 
 # -------------------------------
-# 关键检测：公钥写入验证
+# 关键检测：公钥写入验证（所有本次收集的公钥都必须存在）
 # -------------------------------
 verify_key_written() {
   [ -f "$AUTH_KEYS" ] || return 1
   [ "$(stat -c '%a' "$AUTH_KEYS")" = "600" ] || return 2
   [ "$(stat -c '%U' "$AUTH_KEYS")" = "$TARGET_USER" ] || return 3
-  grep -qxF "$PUBKEY" "$AUTH_KEYS" || return 4
+  for k in "${PUBKEYS[@]}"; do
+    grep -qxF "$k" "$AUTH_KEYS" || return 4
+  done
   [ "$(stat -c '%a' "$SSH_DIR")" = "700" ] || return 5
   return 0
 }
@@ -365,7 +414,10 @@ echo "  端口：           $NEW_PORT"
 echo "  密钥登录：       已开启"
 echo "  密码登录：       已关闭"
 echo "  目标用户：       $TARGET_USER"
-echo "  公钥指纹：       $KEY_FP"
+echo "  公钥数量：       ${#PUBKEYS[@]}"
+for fp in "${KEY_FPS[@]}"; do
+  echo "    指纹：         $fp"
+done
 echo "  配置备份：       $BACKUP_DIR"
 echo
 echo "  下次登录命令：   ssh -i <私钥路径> -p ${NEW_PORT} ${TARGET_USER}@${SERVER_IP:-<服务器IP>}"
