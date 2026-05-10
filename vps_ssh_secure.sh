@@ -308,49 +308,15 @@ if [ -n "$GENERATED_PRIVKEY" ] && [ -f "$GENERATED_PRIVKEY" ]; then
 fi
 
 # -------------------------------
-# 关键检测：让用户在新会话中验证密钥登录
+# 自动检测：二次校验公钥仍然存在且有效
 # -------------------------------
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-echo
-warn "===================== 重要：请勿关闭当前 SSH 会话 ====================="
-echo "请新开一个终端，使用密钥登录测试新端口（不要断开本会话）："
-echo
-echo "  ssh -i <你的私钥路径> -p ${NEW_PORT} ${TARGET_USER}@${SERVER_IP:-<服务器IP>}"
-echo
-echo "确认能成功登录后，再回到此处确认关闭密码登录。"
-echo "如果新会话登录失败，请直接选 N，本脚本将保留密码登录以便您排查。"
-echo "======================================================================="
-echo
-
-CONFIRMED=""
-for i in 1 2 3; do
-  read -rp "新会话密钥登录测试是否成功？关闭密码登录？[y/N]: " CONFIRMED
-  CONFIRMED="${CONFIRMED:-N}"
-  case "$CONFIRMED" in
-    y|Y) CONFIRMED="Y"; break ;;
-    n|N) CONFIRMED="N"; break ;;
-    *) warn "请输入 y 或 n（剩余尝试 $((3-i)) 次）" ;;
-  esac
-done
-
-if [ "$CONFIRMED" != "Y" ]; then
-  warn "已保留密码登录。当前状态："
-  echo "  - 新端口：$NEW_PORT（已监听）"
-  echo "  - 旧端口：$CURRENT_PORT（仍监听，便于回滚）"
-  echo "  - 密钥登录：已开启"
-  echo "  - 密码登录：仍开启"
-  echo "确认无误后可重新运行此脚本完成最后一步。"
-  exit 0
-fi
-
-# -------------------------------
-# 二次密钥校验（防止 authorized_keys 被意外清空）
-# -------------------------------
+info "自动检测 authorized_keys 中的公钥..."
 if ! verify_key_written; then
   err "二次校验密钥失败，拒绝关闭密码登录！"
   exit 1
 fi
-ok "二次密钥校验通过"
+ok "公钥检测通过，自动继续关闭密码登录"
 
 # -------------------------------
 # 关闭密码登录 + 移除旧端口
@@ -402,6 +368,9 @@ echo "  目标用户：       $TARGET_USER"
 echo "  公钥指纹：       $KEY_FP"
 echo "  配置备份：       $BACKUP_DIR"
 echo
+echo "  下次登录命令：   ssh -i <私钥路径> -p ${NEW_PORT} ${TARGET_USER}@${SERVER_IP:-<服务器IP>}"
+echo
+warn "强烈建议：在关闭当前 SSH 会话前，新开一个终端用上面的命令测试登录，避免私钥丢失被锁在外。"
 warn "如需回滚，执行： cp $BACKUP_DIR/sshd_config.$TS $SSHD_CONFIG && systemctl restart $SSHD_SERVICE"
 
 # 清理生成的私钥临时文件
