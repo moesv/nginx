@@ -8,6 +8,22 @@
 
 set -u
 
+# -------------------------------
+# 交互终端兼容（curl ... | bash 场景）
+# 当 stdin 不是 tty 时（典型：管道执行），将 stdin 重新连接到 /dev/tty
+# 否则所有 read 会读取管道里的脚本内容，导致看不到交互提示
+# -------------------------------
+if [ ! -t 0 ]; then
+  if [ -r /dev/tty ]; then
+    exec </dev/tty
+  else
+    echo "[ERR] 当前不是交互式终端，无法读取输入。" >&2
+    echo "      请将脚本下载到本地后执行，例如：" >&2
+    echo "        curl -fsSL <脚本地址> -o vps_ssh_secure.sh && bash vps_ssh_secure.sh" >&2
+    exit 1
+  fi
+fi
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
