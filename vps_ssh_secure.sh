@@ -130,7 +130,7 @@ ok "公钥校验通过：$KEY_FP"
 gen_random_port() {
   local p
   for _ in $(seq 1 50); do
-    p=$(( (RANDOM % (65535 - 10000 + 1)) + 10000 ))
+    p=$(( (RANDOM % (65530 - 50000 + 1)) + 50000 ))
     if ! ss -tlnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${p}\$"; then
       echo "$p"
       return 0
@@ -141,7 +141,7 @@ gen_random_port() {
 
 echo
 info "请选择 SSH 端口策略："
-echo "  1) 随机生成高位端口（10000-65535，推荐）"
+echo "  1) 随机生成高位端口（50000-65530，推荐）"
 echo "  2) 手动输入端口"
 read -rp "选项 [1-2，默认 1]: " PORT_CHOICE
 PORT_CHOICE="${PORT_CHOICE:-1}"
